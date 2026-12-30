@@ -1,0 +1,8 @@
+Package: com.example.tiktokbadges
+Name: TikTokBadges
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: Local cosmetic badges next to your TikTok name
+Maintainer: you
+Author: you
+Section: Tweaks
