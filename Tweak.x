@@ -436,43 +436,19 @@ static void BGRefreshAll(void) {
 
 @end
 
-#pragma mark - Жест
+#pragma mark - Открытие меню
 
-@interface BGGesture : NSObject <UIGestureRecognizerDelegate>
-+ (instancetype)shared;
-- (void)attach:(UIWindow *)window;
-@end
+static void BGOpenMenu(void) {
+    UIWindow *window = nil;
+    for (UIWindow *w in BGWindows()) {
+        if (w.isKeyWindow) { window = w; break; }
+    }
+    if (!window) window = BGWindows().firstObject;
 
-@implementation BGGesture
-
-+ (instancetype)shared {
-    static BGGesture *s;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ s = [BGGesture new]; });
-    return s;
-}
-
-- (void)attach:(UIWindow *)window {
-    static char key;
-    if (!window || objc_getAssociatedObject(window, &key)) return;
-    UILongPressGestureRecognizer *g = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(fired:)];
-    g.numberOfTouchesRequired = 3;
-    g.minimumPressDuration = 3.0;
-    g.cancelsTouchesInView = NO;
-    g.delegate = self;
-    [window addGestureRecognizer:g];
-    objc_setAssociatedObject(window, &key, g, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)a shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)b {
-    return YES;
-}
-
-- (void)fired:(UILongPressGestureRecognizer *)g {
-    if (g.state != UIGestureRecognizerStateBegan) return;
-    UIViewController *top = ((UIWindow *)g.view).rootViewController;
+    UIViewController *top = window.rootViewController;
     while (top.presentedViewController) top = top.presentedViewController;
-    if (!top || [top isKindOfClass:UIAlertController.class]) return;
+    if (!top || [top isKindOfClass:UIAlertController.class] ||
+        [top isKindOfClass:UIImagePickerController.class]) return;
     if ([top isKindOfClass:UINavigationController.class] &&
         [((UINavigationController *)top).viewControllers.firstObject isKindOfClass:BGMenuController.class]) return;
 
@@ -480,19 +456,154 @@ static void BGRefreshAll(void) {
     [top presentViewController:nav animated:YES completion:nil];
 }
 
+@interface BGEntry : NSObject
++ (instancetype)shared;
+- (void)open;
 @end
+
+@implementation BGEntry
++ (instancetype)shared {
+    static BGEntry *e;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ e = [BGEntry new]; });
+    return e;
+}
+- (void)open { BGOpenMenu(); }
+@end
+
+#pragma mark - Пункт в настройках TikTok
+
+static const CGFloat kRowHeight = 52, kRowSpace = 64;
+static char kRowKey, kInsetKey;
+
+static BOOL BGIsSettingsTitle(NSString *text) {
+    NSString *t = [[text ?: @"" stringByTrimmingCharactersInSet:
+                    NSCharacterSet.whitespaceAndNewlineCharacterSet] lowercaseString];
+    return [@[@"настройки и конфиденциальность", @"настройки и приватность",
+              @"settings and privacy", @"settings & privacy"] containsObject:t];
+}
+
+// У TikTok своя шапка: ищем заголовок по центру в верхней части экрана.
+// Проверка позиции нужна, чтобы не спутать с пунктом бокового меню профиля.
+static BOOL BGHasHeaderLabel(UIView *view) {
+    if (view.hidden) return NO;
+    if ([view isKindOfClass:UILabel.class] && view.window && BGIsSettingsTitle(((UILabel *)view).text)) {
+        CGRect r = [view convertRect:view.bounds toView:nil];
+        if (CGRectGetMidY(r) < 130 && fabs(CGRectGetMidX(r) - CGRectGetMidX(view.window.bounds)) < 40) return YES;
+    }
+    if ([view isKindOfClass:UITableView.class] || [view isKindOfClass:UICollectionView.class]) return NO;
+    for (UIView *sub in view.subviews) {
+        if (BGHasHeaderLabel(sub)) return YES;
+    }
+    return NO;
+}
+
+static BOOL BGIsSettingsClass(UIViewController *vc) {
+    for (NSString *name in @[@"TTKSettingsViewController", @"AWESettingsViewController", @"AWESettingBaseViewController"]) {
+        Class c = NSClassFromString(name);
+        if (c && [vc isKindOfClass:c]) return YES;
+    }
+    return NO;
+}
+
+static BOOL BGIsSettingsScreen(UIViewController *vc) {
+    if ([vc isKindOfClass:UINavigationController.class] || [vc isKindOfClass:UITabBarController.class] ||
+        [vc isKindOfClass:UIPageViewController.class] || [vc isKindOfClass:BGMenuController.class]) return NO;
+
+    if (BGIsSettingsTitle(vc.title) || BGIsSettingsTitle(vc.navigationItem.title) || BGHasHeaderLabel(vc.view)) return YES;
+    if (!BGIsSettingsClass(vc)) return NO;
+
+    // Базовый класс есть и у подразделов: берём только первый экран настроек в стеке
+    NSArray *stack = vc.navigationController.viewControllers;
+    NSUInteger index = [stack indexOfObject:vc];
+    if (index != NSNotFound) {
+        for (NSUInteger i = 0; i < index; i++) {
+            if (BGIsSettingsClass(stack[i])) return NO;
+        }
+    }
+    return YES;
+}
+
+// Самый большой вертикальный список на экране
+static void BGFindList(UIView *view, UIScrollView **best) {
+    if (view.hidden) return;
+    if (([view isKindOfClass:UITableView.class] || [view isKindOfClass:UICollectionView.class]) &&
+        ((UIScrollView *)view).contentSize.width <= view.bounds.size.width + 1) {
+        CGFloat area = view.bounds.size.width * view.bounds.size.height;
+        if (area > (*best).bounds.size.width * (*best).bounds.size.height) *best = (UIScrollView *)view;
+    }
+    for (UIView *sub in view.subviews) BGFindList(sub, best);
+}
+
+static void BGInsertRow(UIViewController *vc) {
+    if (!vc.viewIfLoaded.window || !BGIsSettingsScreen(vc)) return;
+
+    UIScrollView *list = nil;
+    BGFindList(vc.view, &list);
+    if (!list || list.bounds.size.width < 200) return;
+
+    UIButton *row = objc_getAssociatedObject(list, &kRowKey);
+    if (!row) {
+        row = [UIButton buttonWithType:UIButtonTypeSystem];
+        row.frame = CGRectMake(16, -kRowSpace + 6, list.bounds.size.width - 32, kRowHeight);
+        row.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        row.backgroundColor = UIColor.secondarySystemBackgroundColor;
+        row.layer.cornerRadius = 10;
+        row.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+        row.contentEdgeInsets = UIEdgeInsetsMake(0, 16, 0, 16);
+        row.titleEdgeInsets = UIEdgeInsetsMake(0, 12, 0, -12);
+        row.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
+        row.tintColor = UIColor.labelColor;
+        [row setImage:[UIImage systemImageNamed:@"rosette"] forState:UIControlStateNormal];
+        [row setTitle:@"Настройки бейджиков" forState:UIControlStateNormal];
+        [row addTarget:BGEntry.shared action:@selector(open) forControlEvents:UIControlEventTouchUpInside];
+        [list addSubview:row];
+        objc_setAssociatedObject(list, &kRowKey, row, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(list, &kInsetKey, @(list.contentInset.top + kRowSpace), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    // TikTok может сбросить отступ после загрузки списка, тогда возвращаем
+    CGFloat target = [objc_getAssociatedObject(list, &kInsetKey) doubleValue];
+    if (list.contentInset.top < target) {
+        BOOL atTop = list.contentOffset.y <= -list.adjustedContentInset.top + 1;
+        UIEdgeInsets inset = list.contentInset;
+        inset.top = target;
+        list.contentInset = inset;
+        if (atTop) list.contentOffset = CGPointMake(list.contentOffset.x, -list.adjustedContentInset.top);
+    }
+    [list bringSubviewToFront:row];
+}
+
+%hook UIViewController
+
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    BGInsertRow(self);
+    // Список может подгрузиться позже
+    __weak UIViewController *weakSelf = self;
+    for (NSNumber *delay in @[@0.3, @1.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            UIViewController *vc = weakSelf;
+            if (vc) BGInsertRow(vc);
+        });
+    }
+}
+
+%end
+
+#pragma mark - Резерв: встряхивание
+
+%hook UIWindow
+
+- (void)motionEnded:(UIEventSubtype)motion withEvent:(UIEvent *)event {
+    %orig;
+    if (motion == UIEventSubtypeMotionShake && [self isKindOfClass:UIWindow.class]) BGOpenMenu();
+}
+
+%end
 
 %ctor {
     %init;
     BGReload();
-    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
-    for (NSNotificationName name in @[UIWindowDidBecomeVisibleNotification, UIWindowDidBecomeKeyNotification]) {
-        [nc addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-            [BGGesture.shared attach:n.object];
-        }];
-    }
-    [nc addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue
-                usingBlock:^(NSNotification *n) {
-        for (UIWindow *w in BGWindows()) [BGGesture.shared attach:w];
-    }];
 }
