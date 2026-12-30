@@ -27,6 +27,9 @@ jobs:
           cp .theos/obj/TikTokBadges.dylib out/
           file out/TikTokBadges.dylib
           otool -L out/TikTokBadges.dylib
+          if otool -L out/TikTokBadges.dylib | grep -qi substrate; then
+            echo "Unexpected Substrate dependency"; exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
