@@ -438,15 +438,25 @@ static void BGRefreshAll(void) {
 
 #pragma mark - Открытие меню
 
-static void BGOpenMenu(void) {
-    UIWindow *window = nil;
+// Самый верхний контроллер среди всех окон (окна клавиатуры пропускаем)
+static UIViewController *BGTopController(void) {
+    UIWindow *best = nil;
     for (UIWindow *w in BGWindows()) {
-        if (w.isKeyWindow) { window = w; break; }
+        NSString *cls = NSStringFromClass(w.class);
+        if (w.hidden || w.alpha < 0.01 || !w.rootViewController ||
+            [cls containsString:@"Keyboard"] || [cls containsString:@"TextEffects"]) continue;
+        if (!best || w.windowLevel > best.windowLevel ||
+            (w.windowLevel == best.windowLevel && w.isKeyWindow)) best = w;
     }
-    if (!window) window = BGWindows().firstObject;
+    UIViewController *top = best.rootViewController;
+    while (top.presentedViewController && !top.presentedViewController.isBeingDismissed) {
+        top = top.presentedViewController;
+    }
+    return top;
+}
 
-    UIViewController *top = window.rootViewController;
-    while (top.presentedViewController) top = top.presentedViewController;
+static void BGOpenMenu(void) {
+    UIViewController *top = BGTopController();
     if (!top || [top isKindOfClass:UIAlertController.class] ||
         [top isKindOfClass:UIImagePickerController.class]) return;
     if ([top isKindOfClass:UINavigationController.class] &&
@@ -603,7 +613,56 @@ static void BGInsertRow(UIViewController *vc) {
 
 %end
 
+#pragma mark - Проверка загрузки
+
+static UIWindow *gTestWindow = nil;
+
+static void BGShowLoadedAlert(void) {
+    NSMutableString *info = [NSMutableString stringWithString:@"Сборка: тест 2\n"];
+    for (NSString *name in @[@"TTKSettingsViewController", @"AWESettingsViewController", @"AWESettingBaseViewController"]) {
+        [info appendFormat:@"%@: %@\n", name, NSClassFromString(name) ? @"есть" : @"нет"];
+    }
+
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Твик загружен!" message:info
+                                                        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"Открыть меню" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) {
+        gTestWindow.hidden = YES;
+        gTestWindow = nil;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ BGOpenMenu(); });
+    }]];
+    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) {
+        gTestWindow.hidden = YES;
+        gTestWindow = nil;
+    }]];
+
+    [BGTopController() presentViewController:a animated:YES completion:nil];
+
+    // Если TikTok не дал показать алерт, показываем его в своём окне
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (a.viewIfLoaded.window) return;
+        [a.presentingViewController dismissViewControllerAnimated:NO completion:nil];
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if ([scene isKindOfClass:UIWindowScene.class]) {
+                gTestWindow = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+                break;
+            }
+        }
+        if (!gTestWindow) gTestWindow = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+        gTestWindow.windowLevel = UIWindowLevelAlert + 100;
+        gTestWindow.rootViewController = [UIViewController new];
+        [gTestWindow makeKeyAndVisible];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [gTestWindow.rootViewController presentViewController:a animated:YES completion:nil];
+        });
+    });
+}
+
 %ctor {
+    NSLog(@"[TikTokBadges] dylib loaded");
     %init;
-    BGReload();
+    // UIKit трогаем только на главном потоке, после старта приложения
+    dispatch_async(dispatch_get_main_queue(), ^{ BGReload(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ BGShowLoadedAlert(); });
 }
